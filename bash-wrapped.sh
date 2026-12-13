@@ -389,7 +389,7 @@ banner() {
 }
 
 cover() {
-    _wrapped_type '{BASH}' "$accent"
+    _wrapped_type "{$brand}" "$accent"
     center "$accent" "$waveform"
     _wrapped_type WRAPPED "$pop"
 }
@@ -848,7 +848,7 @@ demo_history() {
     printf '%s\n' 'clear' 'fastfetch' 'cat notes | grep TODO' 'grep TODO notes | wc -l' 'uptime'
 }
 
-file=${HISTFILE:-$HOME/.bash_history} year='' mode='' plain=0
+brand=BASH file=${HISTFILE:-$HOME/.bash_history} year='' mode='' plain=0
 if [[ -z ${HISTFILE:-} && ${SHELL##*/} == fish ]]; then
     file=${XDG_DATA_HOME:-$HOME/.local/share}/fish/fish_history
 fi
@@ -871,6 +871,7 @@ if [[ $mode == demo ]]; then
 else
     [[ -f $file && -r $file ]] || fail 'Cannot read history. Try --file PATH or --demo.'
     if [[ $(history_format < "$file") == fish ]]; then
+        brand=FISH
         analyze < <(fish_history < "$file")
     else
         analyze < "$file"
@@ -964,7 +965,7 @@ if [[ $- == *s* && ! -t 0 && -t 1 && $plain == 0 && ${TERM:-dumb} != dumb ]]; th
 fi
 block='█'
 if ((plain || ${#block} != 1)) || [[ ! -t 1 || ! -t 0 || ${TERM:-dumb} == dumb ]]; then
-    printf 'BASH WRAPPED  /  %s\n%s commands  ·  %s distinct  ·  %s one-offs\n\n' "$label" "$total" "$unique" "$singles"
+    printf '%s WRAPPED  /  %s\n%s commands  ·  %s distinct  ·  %s one-offs\n\n' "$brand" "$label" "$total" "$unique" "$singles"
     for i in "${!top[@]}"; do
         ((hits[i])) && printf '%d. %-18s %d\n' "$((i+1))" "${top[i]}" "${hits[i]}"
     done
@@ -1140,7 +1141,7 @@ render() {
         if ((i<=page)); then progress+=$played; else progress+=$remaining; fi
     done
     center "$accent" "${progress% }"
-    center "$ink" "BASH WRAPPED · $label · $page/$pages"
+    center "$ink" "$brand WRAPPED · $label · $page/$pages"
     printf -v frame '%s\e[2J\e[2;%dH%s\e[3;%dH%s%s' "$ink" "$left" "${rows[0]}" "$left" "$ink" "${rows[1]}"
     rows=(); story
     y=$(((height-${#rows[@]})/2+2))
