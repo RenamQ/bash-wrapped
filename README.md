@@ -3,7 +3,7 @@
 What do you usually run right after `cd`? How many times did you check `git status`? Bash Wrapped turns your saved Bash history into a Spotify Wrapped–style recap in your terminal.
 
 <p align="center">
-  <img src="docs/cover.png" width="720" alt="Bash Wrapped demo cover in green and pink block lettering">
+  <img src="docs/cover.png" width="720" alt="Bash Wrapped demo cover with green curly braces around BASH above pink WRAPPED lettering">
 </p>
 
 ## Try it
@@ -17,7 +17,7 @@ cd bash-wrapped
 ./bash-wrapped.sh          # your saved history
 ```
 
-Press **Space** or **Enter** to advance, **← / →** or **h / l** to browse, and **q** to quit. **1–9** jump to a card and **0** skips to your shell persona.
+Press **Space** or **Enter** to advance, **← / →** or **h / l** to browse, and **q** to quit. **1–9** jump to a card and **0** skips to the finale.
 
 ### Run without cloning
 
@@ -29,17 +29,16 @@ For the sample recap, replace `| bash` with `| bash -s -- --demo`. The interacti
 
 This runs the current version on `main` with your user permissions. To review it first, download [the script](bash-wrapped.sh), read it, then run that same copy with `bash bash-wrapped.sh`.
 
-## Inside the recap
+<details>
+<summary>Peek at two demo cards</summary>
 
 | Your top five | Your busiest hour |
 | :---: | :---: |
 | ![Command chart led by git, followed by cd, nvim, npm and ls](docs/top-five.png) | ![Hourly activity graph with a peak at 19:00 local time](docs/activity.png) |
 
-All screenshots use `--demo`. In that history, `git` followed `cd` **79 times**, and just five commands accounted for **72%** of all entries.
+These screenshots use `--demo`. Your cards depend on what’s in your history.
 
-Your recap adapts to your history. You might see a command you ran 13 times in a row, a breakdown of Git calls, or the share of your commands that fell on weekends. Without timestamps, Bash Wrapped skips the clock and calendar cards.
-
-If your saved history includes direct `curl` or `wget` pipes into `bash` or `sh`, the recap counts them and gives you a little grief. Yes, the one-liner above counts too, once Bash saves it. The check looks for simple patterns, not aliases or complex shell expressions.
+</details>
 
 ## Choose your history
 

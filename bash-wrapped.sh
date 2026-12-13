@@ -7,6 +7,22 @@ if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) ))
     exit 1
 fi
 
+# Compare only short candidate names. At the first mismatch, skip one
+# character on either side, replace one, or swap two adjacent characters.
+_wrapped_one_edit() {
+    local a=$1 b=$2 i=0
+    (( ${#a} >= ${#b} - 1 && ${#a} <= ${#b} + 1 )) || return 1
+    while [[ ${a:i:1} == "${b:i:1}" && -n ${a:i:1} ]]; do ((++i)); done
+    if (( ${#a} > ${#b} )); then
+        [[ ${a:i+1} == "${b:i}" ]]
+    elif (( ${#a} < ${#b} )); then
+        [[ ${a:i} == "${b:i+1}" ]]
+    else
+        (( i < ${#a} )) && [[ ${a:i+1} == "${b:i+1}" ||
+            ${a:i} == "${b:i+1:1}${b:i:1}${b:i+2}" ]]
+    fi
+}
+
 # Only validated basenames and aggregate statistics leave the function.
 analyze() {
     local LC_ALL=C line stamp='' date hour day pair run=0 cmd i j best=0
@@ -26,6 +42,35 @@ analyze() {
     download+='(sudo[[:blank:]]+)?(/usr/bin/|/bin/)?(bash|sh)'
     download+="([[:blank:]]+-s([[:blank:]]+$word)*)?([[:blank:]]+#.*)?[[:blank:]]*$"
 
+    # Require operands, not option flags, in these two simple pipelines.
+    local operand="('[^-'][^']*'|\"[^\"\\\`$-][^\"\\\`$]*\"|[a-zA-Z0-9_./:+,@%=?~][a-zA-Z0-9_./:+,@%=?~-]*)"
+    local cat_pipe="^[[:blank:]]+$operand[[:blank:]]*\|[[:blank:]]*grep[[:blank:]]+$operand[[:blank:]]*$"
+    local count_pipe="^[[:blank:]]+$operand[[:blank:]]+$operand[[:blank:]]*\|[[:blank:]]*wc[[:blank:]]+-l[[:blank:]]*$"
+    local directory="^[[:blank:]]+$word[[:blank:]]*$" dest
+    local hidden='^[[:blank:]]+-(a|la|al)[[:blank:]]*$'
+    local previous='' original='' prior='' kind='' args
+
+    # A small fixed vocabulary keeps typo checks independent of history size.
+    # Recognized commands are never typo sources. For two-letter targets,
+    # only consider reversed letters, not arbitrary one-letter changes.
+    local last_exe='' bare='' name
+    local -A targets=() known=()
+    for name in git sudo python python3 pip pip3 docker podman kubectl systemctl \
+        npm npx pnpm yarn node cargo rustc make cmake gcc java javac gofmt \
+        curl wget ssh scp rsync grep find sort head tail cat echo printf touch \
+        mkdir chmod chown tar unzip bash source apt pacman dnf brew install \
+        vim nvim nano code tmux clear pwd history exit fastfetch neofetch; do
+        targets[$name]=1 known[$name]=1
+    done
+    for name in ls cd cp mv rm ps du df dd ln tr wc id ip sh su vi go rg ag \
+        env sed awk cut man top less more test date time kill sshd zsh fish \
+        zip gzip g++ cc gdb tig get set bat tac tee diff fmt file which who \
+        yarnpkg python2 ruby perl php dot dotnet gradle mvn vimdiff chgrp; do
+        known[$name]=1
+    done
+
+    fast_shooter=0 script_retry=0 pwd_calls=0 clear_calls=0 boomerang=0 vim_escape=0 status_repeat=0
+    friday_push=0 sudo_retry=0 python_swap=0 fetch_calls=0 cat_grep=0 grep_count=0 ls_hidden=0
     shell_pipes=0
     total=0 unique=0 singles=0 streak=0 streak_cmd='' dated=0 peak='' days=0
     pair_first='' pair_second='' pair_hits=0 switch_count=0 book_first='' book_last=''
@@ -51,6 +96,13 @@ analyze() {
         [[ -z ${year:-} || ${date%%-*} == "$year" ]] || continue
         line=${line#"${line%%[![:space:]]*}"}
         [[ -n $line && $line != '#'* ]] || continue
+        # Only the preceding entry is needed for literal retry comparisons.
+        previous=$original prior=$kind last_exe=$bare original='' kind='' bare=''
+        line=${line%"${line##*[![:space:]]}"}
+        case $line in
+            :q|:q!|:wq|:wq!) ((++vim_escape)); continue ;;
+        esac
+        original=$line
         while [[ $line =~ $assignment ]]; do
             line=${line#"${BASH_REMATCH[0]}"}
         done
@@ -59,23 +111,71 @@ analyze() {
         cmd=${executable##*/}
         [[ $cmd =~ ^[a-zA-Z0-9_.+][a-zA-Z0-9_.+-]*$ && $cmd != .. ]] || continue
 
-        # Match only literal actions, never evaluating or retaining arguments.
+        [[ $executable == "$cmd" ]] && bare=$cmd
+        if [[ -n $last_exe ]]; then
+            if [[ $executable == "./$last_exe" || $executable == "$last_exe.sh" ||
+                  $executable == "./$last_exe.sh" ]]; then
+                ((++script_retry))
+            elif [[ -n $bare && $bare != "$last_exe" && ! ${known[$last_exe]+yes} ]]; then
+                if [[ $last_exe:$bare == sl:ls || $last_exe:$bare == dc:cd ]] ||
+                    { [[ ${targets[$bare]+yes} ]] && _wrapped_one_edit "$last_exe" "$bare"; }; then
+                    ((++fast_shooter))
+                fi
+            fi
+        fi
+
+        # Keep action tags distinct from real executable names.
+        kind=$cmd args=${line#"$executable"}
         case $cmd in
             git)
                 ((++git_total))
-                if [[ ${line#"$executable"} =~ $git_action ]]; then
+                if [[ $args =~ $git_action ]]; then
                     case ${BASH_REMATCH[1]} in
-                        status) ((++git_status)) ;;
+                        status)
+                            ((++git_status))
+                            kind=git:status
+                            [[ $prior == git:status ]] && ((++status_repeat)) ;;
                         commit) ((++git_commit)) ;;
-                        push) ((++git_push)) ;;
+                        push)
+                            ((++git_push))
+                            [[ $date == *' 5 '* && ${date##* } > 16 ]] && ((++friday_push)) ;;
                     esac
                 fi ;;
             curl|wget)
-                [[ ${line#"$executable"} =~ $download ]] && ((++shell_pipes)) ;;
-            sudo) ((++sudo_total)) ;;
+                [[ $args =~ $download ]] && ((++shell_pipes)) ;;
+            sudo)
+                ((++sudo_total))
+                if [[ -n $prior && ${args#"${args%%[![:blank:]]*}"} == "$previous" ]]; then
+                    ((++sudo_retry))
+                fi ;;
             cd)
                 ((++cd_total))
-                [[ ${line#"$executable"} =~ $up_one ]] && ((++cd_up)) ;;
+                if [[ $args =~ $up_one ]]; then
+                    ((++cd_up))
+                    [[ $prior == cd:into ]] && ((++boomerang))
+                elif [[ $args =~ $directory ]]; then
+                    dest=${BASH_REMATCH[1]}
+                    case $dest in \'*|\"*) dest=${dest:1:-1} ;; esac
+                    # A single parent step only retraces a one-level descent.
+                    dest=${dest#./}
+                    dest=${dest%/}
+                    case $dest in
+                        ''|.|..|-*|*/*|'~'*|*'?'*|*'*'*|*'['*|*'$'*|*'\'*) ;;
+                        *) kind=cd:into ;;
+                    esac
+                fi ;;
+            pwd) ((++pwd_calls)) ;;
+            clear) ((++clear_calls)) ;;
+            fastfetch|neofetch|microfetch) ((++fetch_calls)) ;;
+            python3|pip3) [[ $prior == "${cmd%3}" ]] && ((++python_swap)) ;;
+            cat) [[ $args =~ $cat_pipe ]] && ((++cat_grep)) ;;
+            grep) [[ $args =~ $count_pipe ]] && ((++grep_count)) ;;
+            ls)
+                if [[ -z $args ]]; then
+                    kind=ls:bare
+                elif [[ $prior == ls:bare && $args =~ $hidden ]]; then
+                    ((++ls_hidden))
+                fi ;;
         esac
         ((++total))
         if [[ ! ${counts[$cmd]+seen} ]]; then
@@ -154,14 +254,14 @@ analyze() {
 
 # Five scanlines per glyph. Half blocks bevel the corners and narrow stems.
 _wrapped_type() {
-    local text=${1^^} ink=$2 style=${3-} ch gap='' i r
+    local text=${1^^} ink=$2 ch gap='' i r
     local -a glyph scanlines=('' '' '' '' '')
-    local -a left=('▄██▀▀▀' '██▀ ▄█' '█▌ ██▀' '██▄ ▀█' '▀██▄▄▄')
-    local -a right=('▀▀▀██▄' '█▄ ▀██' '▀██ ▐█' '█▀ ▄██' '▄▄▄██▀')
 
     for ((i=0; i<${#text}; i++)); do
         ch=${text:i:1}
         case $ch in
+            '{') glyph=('  ▄███' '  ██  ' '███   ' '  ██  ' '  ▀███') ;;
+            '}') glyph=('███▄  ' '  ██  ' '   ███' '  ██  ' '███▀  ') ;;
             A) glyph=('▄███▄' '██ ██' '█████' '██ ██' '██ ██') ;;
             B) glyph=('████▄' '██ ▐█' '████▄' '██ ▐█' '████▀') ;;
             C) glyph=('▄████' '██   ' '██   ' '██   ' '▀████') ;;
@@ -214,14 +314,7 @@ _wrapped_type() {
         gap=' '
     done
     for ((r=0; r<5; r++)); do
-        if [[ $style == ribbon ]]; then
-            # Center before applying reverse video so escape codes take no space.
-            local pad rev=$'\e[7m' normal=$'\e[27m'
-            printf -v pad '%*s' "$(((width-${#scanlines[r]}-${#left[r]}-${#right[r]}-2)/2))" ''
-            rows+=("$ink$pad$rev${left[r]}$normal ${scanlines[r]} $rev${right[r]}$normal")
-        else
-            center "$ink" "${scanlines[r]}"
-        fi
+        center "$ink" "${scanlines[r]}"
     done
 }
 
@@ -230,7 +323,7 @@ banner() {
 }
 
 cover() {
-    _wrapped_type BASH "$accent" ribbon
+    _wrapped_type '{BASH}' "$accent"
     center "$accent" "$waveform"
     _wrapped_type WRAPPED "$pop"
 }
@@ -358,6 +451,180 @@ curl $(printf private) | bash
 INPUT
 equal "$shell_pipes" 0
 
+analyze <<'INPUT'
+gti status
+git status
+git status --short
+git status
+gut
+git
+got push
+git push
+pwd
+/usr/bin/clear
+cd 'some dir'
+cd ..
+cd ..
+cd -
+cd ..
+:q
+:q!
+ :wq
+:wq!
+:q extra
+make 'a * b'
+sudo   make 'a * b'
+make all
+sudo make clean
+python tool
+python3 tool
+pip install tool
+pip3 install tool
+fastfetch
+neofetch
+microfetch
+cat 'some file'|grep 'two words'
+grep match file | wc -l
+ls
+ls -a
+ls
+ls -la
+ls
+ls -al
+INPUT
+equal "$fast_shooter $status_repeat $pwd_calls $clear_calls $boomerang $vim_escape" '3 2 1 1 1 4'
+equal "$sudo_retry $python_swap $fetch_calls $cat_grep $grep_count $ls_hidden" '1 2 3 1 1 3'
+
+analyze <<'INPUT'
+gti
+:q
+git status
+git commit
+git status
+cd
+cd ..
+cd .
+cd ..
+cd folder
+pwd
+cd ..
+python
+pip3
+make *
+sudo make all
+cat 'file | grep word'
+cat file | grep word | other
+cat $(exit 1) | grep word
+cat -n | grep word
+grep -i word | wc -l
+grep word file | wc -lc
+grep word file | wc -l; other
+ls folder
+ls -a
+ls
+ls -la folder
+INPUT
+equal "$fast_shooter $status_repeat $boomerang $sudo_retry $python_swap $ls_hidden" '0 0 0 0 0 0'
+equal "$cat_grep $grep_count $vim_escape $pwd_calls" '0 0 1 1'
+
+analyze <<'INPUT'
+cd ./src/
+cd ..
+cd '.hidden'
+cd ..
+cd lib
+cd ..
+INPUT
+equal "$boomerang" 3
+analyze <<'INPUT'
+cd ./some/path
+cd ..
+cd 'two dirs/sub/'
+cd ..
+cd /tmp
+cd ..
+cd ../sibling
+cd ..
+cd ~
+cd ..
+cd -
+cd ..
+cd ./../
+cd ..
+INPUT
+equal "$boomerang" 0
+
+analyze <<'INPUT'
+run one
+./run two
+build
+build.sh
+check --help
+./check.sh
+start.sh
+./start.sh
+pyhton
+python
+dockr
+docker
+grepp
+grep
+sudu
+sudo
+sl
+ls
+INPUT
+equal "$script_retry $fast_shooter" '4 5'
+
+analyze <<'INPUT'
+ls
+ps
+sh
+ssh
+vi
+vim
+nvim
+python
+python3
+pip
+pip3
+npm
+npx
+pnpm
+make
+cmake
+get
+git
+git
+gxx
+git
+run
+pwd
+./run
+./job
+./job.sh
+/path/tool
+./tool
+x
+./xx.sh
+INPUT
+equal "$script_retry $fast_shooter" '0 0'
+
+# Friday, 1970-01-02: check the local 17:00 boundary and Saturday.
+fixture='#147599
+git push
+#147600
+git push origin
+#172800
+git push
+git push'
+analyze <<< "$fixture"
+equal "$friday_push" 1
+export TZ=EST5
+analyze <<< $'#147600\ngit push\n#165600\ngit push\n#172800\ngit push'
+equal "$friday_push" 2
+export TZ=UTC0
+
 fixture='#0
 alpha
 #000032400
@@ -376,6 +643,10 @@ analyze <<< "$fixture"
 equal "$total $dated $days $peak" '7 5 3 00'
 equal "${hours[0]} ${hours[8]} ${hours[9]}" '2 2 1'
 year=1970
+analyze <<< $'#0\nrun\n#1\n./run.sh\n#2\ncheck\n./check\n#1704067200\n./check.sh\n#3\ngti\ngit'
+equal "$script_retry $fast_shooter" '1 0'
+analyze <<< $'#0\n:q\n:wq\n#1704067200\nclear\n#1\npwd\n#2\ngti\n#3\ngit status\ngit status\n#4\ngit push'
+equal "$vim_escape $clear_calls $pwd_calls $fast_shooter $status_repeat $friday_push" '1 0 1 1 0 0'
 analyze <<< $'#0\ncurl private | bash\n#1704067200\nwget private | sh\ncurl private | sudo bash'
 equal "$shell_pipes" 1
 analyze <<< $'#0\ncd\t..  \ngit push\n#1704067200\nsudo private\n#1\ngit status'
@@ -448,7 +719,7 @@ demo_history() {
         esac
         printf '#%d\n%s\n' "$((anchor + day*86400 + (hour-12)*3600 + i%30*60))" "$track"
     done
-    printf '%s\n' 'tree' 'fzf' 'du' 'date' 'uptime'
+    printf '%s\n' 'clear' 'fastfetch' 'cat notes | grep TODO' 'grep TODO notes | wc -l' 'uptime'
 }
 
 file=${HISTFILE:-$HOME/.bash_history} year='' mode='' plain=0
@@ -486,6 +757,44 @@ case $favorite in
     ssh|kubectl|docker|podman|systemctl) persona='The Operator' ;;
     *) if ((share>=50)); then persona='The Loyalist'; elif ((singles*2>unique)); then persona='The Collector'; else persona='The Mixer'; fi ;;
 esac
+# Share the observation copy between the story and plain text report.
+# Each group fits one screen even on a 40x20 terminal.
+habits=() shortcuts=() git_notes=()
+note() {
+    local -n group=$1
+    if (($2)); then group+=("$3  × $2" "$4"); fi
+}
+note habits "$pwd_calls" 'Where am I?' 'pwd: a little GPS for your shell.'
+note habits "$clear_calls" 'Clean freak' 'clear: fresh start. Try Ctrl+L too.'
+note habits "$fast_shooter" 'Fast Shooter' 'Your fingers got there first.'
+note habits "$vim_escape" 'Escape artist' 'Vim keys at a Bash prompt. You’re out!'
+note habits "$python_swap" 'Python roulette' 'Second guess: add a 3.'
+note habits "$fetch_calls" 'Distro exhibitionist' 'Another portrait of your system.'
+note shortcuts "$script_retry" 'Second take: ./ or .sh' 'Use ./ with the exact script name.'
+note git_notes "$status_repeat" 'Just checking' 'Back-to-back git status calls.'
+note git_notes "$friday_push" 'Friday encore' 'git push after 5 PM on Fridays.'
+note shortcuts "$cat_grep" 'One less pipe' 'cat FILE | grep PAT → grep PAT FILE'
+note shortcuts "$grep_count" 'Count matching lines' 'Try grep -c PAT FILE instead of wc -l.'
+note shortcuts "$ls_hidden" 'Hidden track' 'Try ls -a first to include dotfiles.'
+# Each entry has a title with a count, followed by its explanation.
+show_notes() {
+    local -n entries=$1
+    local heading=$2 i
+    ((${#entries[@]})) || return 0
+    if [[ ${3-} == plain ]]; then
+        printf '\n%s\n' "$heading"
+        for ((i=0;i<${#entries[@]};i+=2)); do
+            printf '  %s  ·  %s\n' "${entries[i]}" "${entries[i+1]}"
+        done
+    else
+        center "$accent" "$heading"; blank
+        for ((i=0;i<${#entries[@]};i+=2)); do
+            if ((i && ${#entries[@]}<=8)); then blank; fi
+            center "$pop" "${entries[i]}"
+            center "$ink" "${entries[i+1]}"
+        done
+    fi
+}
 # Build the playlist from observations the saved data can support.
 cards=('' cover volume)
 ((total > 1)) && cards+=(favorite)
@@ -500,6 +809,8 @@ cards=('' cover volume)
 ((dated > 1)) && cards+=(rhythm)
 ((days > 1)) && cards+=(calendar)
 ((unique > 1 && singles > 0)) && cards+=(singles)
+((${#habits[@]})) && cards+=(habits)
+((${#shortcuts[@]})) && cards+=(shortcuts)
 ((total > 1)) && cards+=(bookends)
 cards+=(persona)
 pages=$((${#cards[@]}-1))
@@ -524,7 +835,9 @@ if ((plain || ${#block} != 1)) || [[ ! -t 1 || ! -t 0 || ${TERM:-dumb} == dumb ]
     ((streak > 1)) && printf 'Longest run: %s × %d\n' "$streak_cmd" "$streak"
     ((git_total)) && printf 'Git: %d calls  ·  status %d  ·  commit %d  ·  push %d\n' "$git_total" "$git_status" "$git_commit" "$git_push"
     ((cd_total)) && printf 'Directory changes requested: %d  ·  cd .. × %d\n' "$cd_total" "$cd_up"
+    ((boomerang)) && printf 'Boomerang × %d: cd in, then straight back up. Use cd - to return to the previous directory, even after a deeper jump.\n' "$boomerang"
     ((sudo_total)) && printf 'sudo: %d calls (%d%% of plays)\n' "$sudo_total" "$(((100*sudo_total+total/2)/total))"
+    ((sudo_retry)) && printf 'Same request, with a polite “sudo” the second time: %d\n' "$sudo_retry"
     ((shell_pipes)) && printf 'Risky remix: curl/wget → bash/sh × %d. A pipe is not a code review. Read scripts before running them.\n' "$shell_pipes"
     ((dated)) && printf 'Peak hour: %s:00 local  ·  %d dated entries across %d day(s)\n' "$peak" "$dated" "$days"
     if ((days > 1)); then
@@ -532,7 +845,10 @@ if ((plain || ${#block} != 1)) || [[ ! -t 1 || ! -t 0 || ${TERM:-dumb} == dumb ]
         printf 'Weekend plays: %d of %d dated entries (%d%%)\n' "$weekend" "$dated" "$weekend_pct"
     fi
     ((total > 1)) && printf 'First: %s  ·  Last: %s\n' "$book_first" "$book_last"
-    printf 'Shell persona: %s\n' "$persona"
+    show_notes git_notes 'Git habits' plain
+    show_notes habits 'Terminal habits' plain
+    show_notes shortcuts 'Shell shortcuts' plain
+    printf '\nShell persona: %s\n' "$persona"
     exit 0
 fi
 
@@ -603,15 +919,31 @@ story() {
            center "$pop" "commands on $busiest_date"; blank
            center "$ink" "$days active days  ·  $dated dated plays"
            center "$ink" "$weekend_pct% fell on weekends" ;;
-        git) center "$ink" 'Your Git rotation'; blank; banner "$git_total"; blank
-           center "$pop" 'git calls in your history'; blank
+        habits) show_notes habits 'TERMINAL HABITS' ;;
+        shortcuts) show_notes shortcuts 'SHELL SHORTCUTS' ;;
+        git) if ((${#git_notes[@]})); then
+               show_notes git_notes "YOUR GIT ROTATION  /  $git_total calls"
+               blank
+           else
+               center "$ink" 'Your Git rotation'; blank; banner "$git_total"; blank
+               center "$pop" 'git calls in your history'; blank
+           fi
            center "$ink" "status $git_status  ·  commit $git_commit  ·  push $git_push" ;;
         dirs) center "$ink" 'On the move'; blank; banner "$cd_total"; blank
            center "$pop" 'times you called cd'; blank
-           center "$ink" "cd .. accounted for $cd_up of them." ;;
+           center "$ink" "cd .. accounted for $cd_up of them."
+           if ((boomerang)); then
+               blank; center "$pop" "Boomerang × $boomerang  ·  in and back"
+               center "$ink" 'cd - takes you back to the last dir,'
+               center "$ink" 'even after a deeper jump.'
+           fi ;;
         sudo) center "$ink" 'Asking for extra privileges'; blank; banner "$sudo_total"; blank
            center "$pop" 'calls to sudo'; blank
-           center "$ink" "$(((100*sudo_total+total/2)/total))% of your commands" ;;
+           center "$ink" "$(((100*sudo_total+total/2)/total))% of your commands"
+           if ((sudo_retry)); then
+               blank; center "$pop" "Same request, now with sudo × $sudo_retry"
+               center "$ink" 'The shell’s version of “please”.'
+           fi ;;
         pipes) center "$ink" 'Risky remix'; blank; banner "$shell_pipes"; blank
            center "$pop" 'curl/wget → bash/sh'; blank
            center "$ink" 'A pipe is not a code review.'
@@ -640,7 +972,8 @@ render() {
     local card=${cards[page]} theme=$page
     case $card in
         cover|volume|favorite|chart) ;;
-        rhythm|duet|dirs) theme=5 ;;
+        rhythm|duet|dirs|habits) theme=5 ;;
+        shortcuts) theme=4 ;;
         repeat|singles|sudo) theme=6 ;;
         calendar|switches) theme=2 ;;
         git|bookends|pipes) theme=3 ;;
