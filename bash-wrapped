@@ -1,0 +1,216 @@
+#!/usr/bin/env bash
+# Bash Wrapped — a local mixtape of your command history.
+if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
+    printf 'Bash Wrapped needs Bash 4.4 or newer.\n' >&2
+    exit 1
+fi
+base=${BASH_SOURCE[0]%/*}
+[[ $base != "${BASH_SOURCE[0]}" ]] || base=.
+source "$base/stats.bash" || exit 1
+source "$base/art.bash" || exit 1
+
+fail() { printf 'bash-wrapped: %s\n' "$1" >&2; exit 1; }
+usage() {
+    printf '%s\n' 'Usage: bash-wrapped [--demo | --file PATH] [--year YYYY] [--plain]' \
+        '  --demo       Play a synthetic history instead of reading yours' \
+        '  --file PATH  Read a saved history (default: $HISTFILE or ~/.bash_history)' \
+        '  --year YYYY  Include only entries timestamped in this local year' \
+        '  --plain      Print a text recap instead of the interactive story' \
+        '  -h, --help   Show this help' '' \
+        'Use arrows or h/l to browse, Space or Enter to advance, q to quit.'
+}
+
+# Fixed seed and local noon anchor keep the demo repeatable across time zones.
+demo_history() {
+    local i n anchor offset day hour
+    local -a tracks=(git git git git git cd cd cd nvim nvim ls ls npm npm make rg cargo pwd ssh curl)
+    printf -v offset '%(%z)T' 1781524800
+    anchor=$((1781524800 - ${offset:0:1}1 * (10#${offset:1:2}*3600 + 10#${offset:3:2}*60)))
+    for ((i=0; i<1284; i++)); do
+        n=$(((i*73 + i*i/7 + i/3) % 20))
+        day=$((i/30)); hour=$((i%30*15/30 + 8))
+        ((hour >= 19 && hour <= 21)) && hour=19
+        if ((i<12)); then n=0; fi
+        printf '#%d\n%s\n' "$((anchor + day*86400 + (hour-12)*3600 + i%30*60))" "${tracks[n]}"
+    done
+    printf '%s\n' 'tree' 'fzf' 'du' 'date' 'uptime'
+}
+
+file=${HISTFILE:-$HOME/.bash_history} year='' mode='' plain=0
+while (($#)); do
+    case $1 in
+        --demo) [[ -z $mode ]] || fail 'Choose one input.'; mode=demo ;;
+        --file) [[ -z $mode && -n ${2-} ]] || fail 'Expected one history path.'; mode=file; file=$2; shift ;;
+        --year) [[ ${2-} =~ ^[0-9]{4}$ ]] || fail 'Expected a four-digit year.'; year=$2; shift ;;
+        --plain) plain=1 ;;
+        -h|--help) usage; exit ;;
+        *) fail 'Unknown option. Try --help.' ;;
+    esac
+    shift
+done
+label=${year:-SAVED HISTORY}
+if [[ $mode == demo ]]; then
+    label="DEMO  /  ${year:-2026}"
+    analyze < <(demo_history)
+else
+    [[ -f $file && -r $file ]] || fail 'Cannot read history. Try --file PATH or --demo.'
+    analyze < "$file"
+fi
+if ((!total)); then
+    [[ -z $year ]] || fail "No timestamped commands found for $year. Try without --year."
+    fail 'No recognizable commands found. Try --demo.'
+fi
+favorite=${top[0]}
+share=$(( (hits[0]*100 + total/2) / total ))
+case $favorite in
+    git|hg|svn|gh) persona='The Archivist' ;;
+    cd|ls|pwd|tree|z|lsd|eza) persona='The Explorer' ;;
+    vi|vim|nvim|nano|emacs|code) persona='The Editor' ;;
+    grep|rg|find|fd|fzf|ag) persona='The Detective' ;;
+    ssh|kubectl|docker|podman|systemctl) persona='The Operator' ;;
+    *) if ((share>=50)); then persona='The Loyalist'; elif ((singles*2>unique)); then persona='The Collector'; else persona='The Mixer'; fi ;;
+esac
+block='█'
+if ((plain || ${#block} != 1)) || [[ ! -t 1 || ! -t 0 || ${TERM:-dumb} == dumb ]]; then
+    printf 'BASH WRAPPED  /  %s\n%s commands  ·  %s distinct  ·  %s one-offs\n\n' "$label" "$total" "$unique" "$singles"
+    for i in "${!top[@]}"; do
+        ((hits[i])) && printf '%d. %-18s %d\n' "$((i+1))" "${top[i]}" "${hits[i]}"
+    done
+    printf '\nLongest run: %s × %d\n' "$streak_cmd" "$streak"
+    ((dated)) && printf 'Peak hour: %s:00 local  ·  %d dated entries across %d day(s)\n' "$peak" "$dated" "$days"
+    printf 'Shell persona: %s\n' "$persona"
+    exit 0
+fi
+
+# Compose the whole frame in memory before painting it in a single write.
+center() {
+    local text=$2
+    if ((${#text}>width)); then text=${text:0:width-1}…; fi
+    printf -v text '%*s%s' "$(((width-${#text})/2))" '' "$text"
+    rows+=("$1$text")
+}
+blank() { rows+=(''); }
+shorten() {
+    short=$1
+    ((${#short} <= $2)) || short=${short:0:$2-1}…
+}
+chart() {
+    local i len bars line short size=$((width-27))
+    ((size>30)) && size=30
+    center "$accent" 'YOUR TOP FIVE'
+    blank
+    for ((i=0;i<5 && hits[i];i++)); do
+        shorten "${top[i]}" 12
+        len=$(((hits[i]*size+hits[0]-1)/hits[0]))
+        printf -v bars '%*s' "$len" ''
+        printf -v line '%02d  %-12s  %s%*s %6d' "$((i+1))" "$short" "${bars// /█}" "$((size-len))" '' "${hits[i]}"
+        if ((i==0)); then center "$pop" "$line"; else center "$ink" "$line"; fi
+        blank
+    done
+}
+rhythm() {
+    local levels='·▁▂▃▄▅▆▇█' wave='' h max
+    if ((dated)); then
+        max=${hours[10#$peak]}
+        center "$ink" 'Your busiest hour started at'
+        blank; banner "$peak:00"; blank
+        for h in "${hours[@]}"; do wave+=${levels:(h*8+max-1)/max:1}; done
+        center "$pop" "$wave"
+        center "$ink" '00    06    12    18    '
+        blank; center "$ink" "$dated dated entries · local time"
+    else
+        center "$ink" 'One-hit wonders'
+        blank; banner "$singles"; blank
+        center "$ink" 'Command names you used just once.'
+        center "$pop" "$((unique-singles)) made the encore."
+    fi
+}
+story() {
+    local short
+    case $page in
+        1) cover; blank; center "$ink" 'Your shell has a soundtrack.' ;;
+        2) center "$ink" 'You hit Enter a lot.'; blank; banner "$total"; blank
+           center "$ink" 'commands in the mix'; blank
+           center "$pop" "$unique distinct  /  $singles played once" ;;
+        3) center "$ink" 'Your most played command'; blank; banner "$favorite"; blank
+           center "$pop" "$favorite"; center "$ink" "${hits[0]} plays  ·  $share% of the mix" ;;
+        4) chart ;;
+        5) rhythm ;;
+        6) center "$ink" 'Longest run on repeat'; blank; banner "$streak"; blank
+           shorten "$streak_cmd" 23; center "$pop" "$short  ×  $streak"
+           blank; center "$ink" 'Same command, back to back.' ;;
+        7) center "$ink" 'YOUR SHELL PERSONA'; blank
+           banner "${persona#The }"; blank; center "$pop" "$persona"; blank
+           shorten "$favorite" 16; center "$ink" "#1  $short  /  ${hits[0]} plays"
+           center "$ink" "$total commands  ·  $unique distinct"; blank
+           center "$accent" '↻  Space to play it again' ;;
+    esac
+}
+# Background, foreground, display type and highlight (xterm palette).
+palettes=('0 0 0 0' '233 255 84 213' '84 233 233 53' '53 255 219 227' '233 255 84 84' '17 255 117 228' '213 233 233 17' '233 255 84 213')
+render() {
+    local bg fg a b ink accent pop width height left y i progress='' frame='' nav
+    local -a rows=()
+    width=$((${COLUMNS:-80}-2)); height=${LINES:-24}
+    ((width>76)) && width=76
+    left=$(( (${COLUMNS:-80}-width)/2+1 ))
+    read -r bg fg a b <<< "${palettes[page]}"
+    printf -v ink '\e[0;48;5;%s;38;5;%sm' "$bg" "$fg"
+    printf -v accent '\e[1;38;5;%sm' "$a"
+    printf -v pop '\e[1;38;5;%sm' "$b"
+    if [[ -n ${NO_COLOR:-} ]]; then ink=''; accent=$'\e[1m'; pop=$accent; fi
+    pulse=''
+    if ((width<38 || height<20)); then
+        printf '\e[0m\e[2J\e[HResize to 40x20 or press q.'; return
+    fi
+    for ((i=1;i<=7;i++)); do
+        if ((i<=page)); then progress+='━━━ '; else progress+='··· '; fi
+    done
+    center "$accent" "${progress% }"
+    center "$ink" "BASH WRAPPED  ·  $label  ·  $page/7"
+    printf -v frame '%s\e[2J\e[2;%dH%s\e[3;%dH%s%s' "$ink" "$left" "${rows[0]}" "$left" "$ink" "${rows[1]}"
+    rows=(); story
+    y=$(((height-${#rows[@]})/2+2))
+    if ((page==1)) && [[ -z ${NO_MOTION:-} ]]; then
+        printf -v pulse '\e[%d;%dH%s%s' "$((y+5))" "$((left+(width-${#waveform})/2))" "$ink" "$accent"
+    fi
+    nav='← back    space / → next    q quit'
+    for i in "${rows[@]}"; do frame+=$'\e['"$y;${left}H$ink$i"; ((y++)); done
+    rows=(); center "$ink" "$nav"
+    printf '%s\e[%d;%dH%s\e[0m' "$frame" "$((height-1))" "$left" "${rows[0]}"
+}
+restore() { printf '\e[0m\e[?25h\e[?1049l'; }
+trap restore EXIT
+trap 'exit 130' INT TERM HUP
+trap 'dirty=1' WINCH
+shopt -s checkwinsize
+printf '\e[?1049h\e[?25l'
+waveform='▁▂▄▆█▆▃▁▃▅▇█▅▃▂▄▆██▆▄▂▃▅█▇▅▃▁▃▆█▆▄▂▁'
+page=1 dirty=1
+while :; do
+    if ((dirty)); then
+        dirty=0
+        (:) # Bash refreshes LINES and COLUMNS after a child exits.
+        render
+    fi
+    IFS= read -rsn1 -t 0.2 key || {
+        (($?>128)) || break
+        if [[ -n $pulse && $dirty == 0 ]]; then
+            waveform=${waveform:1}${waveform:0:1}
+            printf '%s%s\e[0m' "$pulse" "$waveform"
+        fi
+        continue
+    }
+    if [[ $key == $'\e' ]]; then
+        IFS= read -rsn2 -t 0.1 key || break
+    fi
+    case $key in
+        q|Q) break ;;
+        ' '|''|l|n|'[C'|'[B'|OC|OB) page=$((page%7+1)) ;;
+        h|p|'[D'|'[A'|OD|OA) page=$(((page+5)%7+1)) ;;
+        [1-7]) page=$key ;;
+        *) continue ;;
+    esac
+    dirty=1
+done
+exit 0
