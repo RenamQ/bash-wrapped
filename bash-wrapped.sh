@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Bash Wrapped — a local mixtape of your command history.
+# Parse the complete script before running it, including when piped to bash.
+{
 if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
     printf 'Bash Wrapped needs Bash 4.4 or newer.\n' >&2
     exit 1
@@ -17,6 +19,14 @@ analyze() {
     local assignment="^[a-zA-Z_][a-zA-Z0-9_]*=('[^']*'|\"[^\"\\\`$]*\"|[a-zA-Z0-9_./:+,@%=-]*)[[:space:]]+"
     local command='^([a-zA-Z0-9_./+@-]+)($|[[:space:];|&<>])'
 
+    # Only a leading downloader, simple words and one direct pipe. Quoted
+    # arguments are opaque; reject escapes, substitutions and compound syntax.
+    local word="('[^']*'|\"[^\"\\\`$]*\"|[a-zA-Z0-9_./:+,@%=?~-]+)"
+    local download="^([[:blank:]]+$word)+[[:blank:]]*\|[[:blank:]]*"
+    download+='(sudo[[:blank:]]+)?(/usr/bin/|/bin/)?(bash|sh)'
+    download+="([[:blank:]]+-s([[:blank:]]+$word)*)?([[:blank:]]+#.*)?[[:blank:]]*$"
+
+    shell_pipes=0
     total=0 unique=0 singles=0 streak=0 streak_cmd='' dated=0 peak='' days=0
     pair_first='' pair_second='' pair_hits=0 switch_count=0 book_first='' book_last=''
     busiest_date='' busiest_count=0 weekend=0
@@ -60,6 +70,8 @@ analyze() {
                         push) ((++git_push)) ;;
                     esac
                 fi ;;
+            curl|wget)
+                [[ ${line#"$executable"} =~ $download ]] && ((++shell_pipes)) ;;
             sudo) ((++sudo_total)) ;;
             cd)
                 ((++cd_total))
@@ -203,7 +215,10 @@ _wrapped_type() {
     done
     for ((r=0; r<5; r++)); do
         if [[ $style == ribbon ]]; then
-            center "$ink" "${left[r]} ${scanlines[r]} ${right[r]}"
+            # Center before applying reverse video so escape codes take no space.
+            local pad rev=$'\e[7m' normal=$'\e[27m'
+            printf -v pad '%*s' "$(((width-${#scanlines[r]}-${#left[r]}-${#right[r]}-2)/2))" ''
+            rows+=("$ink$pad$rev${left[r]}$normal ${scanlines[r]} $rev${right[r]}$normal")
         else
             center "$ink" "${scanlines[r]}"
         fi
@@ -320,6 +335,29 @@ equal "$git_total $git_status $git_commit $git_push $sudo_total $cd_total $cd_up
 equal "$busiest_date $busiest_count $weekend" ' 0 0'
 equal "$pair_first $pair_second $pair_hits" 'safe a-b 1'
 
+analyze <<'INPUT'
+curl -fsSL https://example.invalid/install | bash
+wget -qO- 'https://example.invalid/setup'|sh
+A=one /usr/bin/curl "https://example.invalid/x?a=1&b=2" | sudo bash -s -- private
+wget -O - private | sudo /bin/sh # comment
+INPUT
+equal "$shell_pipes" 4
+analyze <<'INPUT'
+echo 'curl private | bash'
+# wget private | sh
+curl 'private | bash'
+wget "private | sudo bash"
+curl private # | sh
+curl private \| bash
+wget private || bash
+curl private | cat | bash
+curl private | bashful
+curl private | sh -c 'other'
+curl private; echo private | sh
+curl $(printf private) | bash
+INPUT
+equal "$shell_pipes" 0
+
 fixture='#0
 alpha
 #000032400
@@ -338,6 +376,8 @@ analyze <<< "$fixture"
 equal "$total $dated $days $peak" '7 5 3 00'
 equal "${hours[0]} ${hours[8]} ${hours[9]}" '2 2 1'
 year=1970
+analyze <<< $'#0\ncurl private | bash\n#1704067200\nwget private | sh\ncurl private | sudo bash'
+equal "$shell_pipes" 1
 analyze <<< $'#0\ncd\t..  \ngit push\n#1704067200\nsudo private\n#1\ngit status'
 equal "$cd_up $git_total $git_status $git_push $sudo_total" '1 1 1 0 0'
 equal "$pair_first $pair_second $pair_hits $switch_count" 'cd git 1 1'
@@ -456,6 +496,7 @@ cards=('' cover volume)
 ((git_status + git_commit + git_push)) && cards+=(git)
 ((cd_total > 1)) && cards+=(dirs)
 ((sudo_total)) && cards+=(sudo)
+((shell_pipes)) && cards+=(pipes)
 ((dated > 1)) && cards+=(rhythm)
 ((days > 1)) && cards+=(calendar)
 ((unique > 1 && singles > 0)) && cards+=(singles)
@@ -465,6 +506,11 @@ pages=$((${#cards[@]}-1))
 ((total > 1)) && switch_pct=$(((switch_count*100+(total-1)/2)/(total-1)))
 ((dated)) && weekend_pct=$(((weekend*100+dated/2)/dated))
 five_pct=$(((100*(hits[0]+hits[1]+hits[2]+hits[3]+hits[4])+total/2)/total))
+# With `curl … | bash`, stdin carries the script rather than keystrokes.
+# Only reconnect when Bash itself reads from stdin and output is interactive.
+if [[ $- == *s* && ! -t 0 && -t 1 && $plain == 0 && ${TERM:-dumb} != dumb ]]; then
+    { exec 0</dev/tty; } 2>/dev/null || :
+fi
 block='█'
 if ((plain || ${#block} != 1)) || [[ ! -t 1 || ! -t 0 || ${TERM:-dumb} == dumb ]]; then
     printf 'BASH WRAPPED  /  %s\n%s commands  ·  %s distinct  ·  %s one-offs\n\n' "$label" "$total" "$unique" "$singles"
@@ -479,6 +525,7 @@ if ((plain || ${#block} != 1)) || [[ ! -t 1 || ! -t 0 || ${TERM:-dumb} == dumb ]
     ((git_total)) && printf 'Git: %d calls  ·  status %d  ·  commit %d  ·  push %d\n' "$git_total" "$git_status" "$git_commit" "$git_push"
     ((cd_total)) && printf 'Directory changes requested: %d  ·  cd .. × %d\n' "$cd_total" "$cd_up"
     ((sudo_total)) && printf 'sudo: %d calls (%d%% of plays)\n' "$sudo_total" "$(((100*sudo_total+total/2)/total))"
+    ((shell_pipes)) && printf 'Risky remix: curl/wget → bash/sh × %d. A pipe is not a code review. Read scripts before running them.\n' "$shell_pipes"
     ((dated)) && printf 'Peak hour: %s:00 local  ·  %d dated entries across %d day(s)\n' "$peak" "$dated" "$days"
     if ((days > 1)); then
         printf 'Busiest day: %s (%d commands)\n' "$busiest_date" "$busiest_count"
@@ -565,6 +612,10 @@ story() {
         sudo) center "$ink" 'Asking for extra privileges'; blank; banner "$sudo_total"; blank
            center "$pop" 'calls to sudo'; blank
            center "$ink" "$(((100*sudo_total+total/2)/total))% of your commands" ;;
+        pipes) center "$ink" 'Risky remix'; blank; banner "$shell_pipes"; blank
+           center "$pop" 'curl/wget → bash/sh'; blank
+           center "$ink" 'A pipe is not a code review.'
+           center "$ink" 'Read scripts before running them.' ;;
         bookends) center "$ink" 'First in your saved mix'; blank; banner "$book_first"; blank
            center "$ink" 'Last in the mix'; center "$pop" "$book_last"; blank
            if [[ $book_first == "$book_last" ]]; then center "$accent" 'You came full circle.'; fi ;;
@@ -592,7 +643,7 @@ render() {
         rhythm|duet|dirs) theme=5 ;;
         repeat|singles|sudo) theme=6 ;;
         calendar|switches) theme=2 ;;
-        git|bookends) theme=3 ;;
+        git|bookends|pipes) theme=3 ;;
         persona) theme=7 ;;
     esac
     read -r bg fg a b <<< "${palettes[theme]}"
@@ -659,3 +710,4 @@ while :; do
     dirty=1
 done
 exit 0
+}

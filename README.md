@@ -19,6 +19,16 @@ cd bash-wrapped
 
 Press **Space** or **Enter** to advance, **← / →** or **h / l** to browse, and **q** to quit. **1–9** jump to a card and **0** skips to your shell persona.
 
+### Run without cloning
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/UnusualNick/bash-wrapped/main/bash-wrapped.sh | bash
+```
+
+For the sample recap, replace `| bash` with `| bash -s -- --demo`. The interactive view reads keys from your terminal. Redirect the output for a plain text report.
+
+This runs the current version on `main` with your user permissions. To review it first, download [the script](bash-wrapped.sh), read it, then run that same copy with `bash bash-wrapped.sh`.
+
 ## Inside the recap
 
 | Your top five | Your busiest hour |
@@ -28,6 +38,8 @@ Press **Space** or **Enter** to advance, **← / →** or **h / l** to browse, a
 All screenshots use `--demo`. In that history, `git` followed `cd` **79 times**, and just five commands accounted for **72%** of all entries.
 
 Your recap adapts to your history. You might see a command you ran 13 times in a row, a breakdown of Git calls, or the share of your commands that fell on weekends. Without timestamps, Bash Wrapped skips the clock and calendar cards.
+
+If your saved history includes direct `curl` or `wget` pipes into `bash` or `sh`, the recap counts them and gives you a little grief. Yes, the one-liner above counts too, once Bash saves it. The check looks for simple patterns, not aliases or complex shell expressions.
 
 ## Choose your history
 
