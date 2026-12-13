@@ -54,7 +54,8 @@ analyze() {
     # Recognized commands are never typo sources. For two-letter targets,
     # only consider reversed letters, not arbitrary one-letter changes.
     local last_exe='' bare='' name
-    local -A targets=() known=()
+    local -A targets=() known=() corrections=()
+    local -a correction_order=()
     for name in git sudo python python3 pip pip3 docker podman kubectl systemctl \
         npm npx pnpm yarn node cargo rustc make cmake gcc java javac gofmt \
         curl wget ssh scp rsync grep find sort head tail cat echo printf touch \
@@ -71,6 +72,8 @@ analyze() {
 
     fast_shooter=0 script_retry=0 pwd_calls=0 clear_calls=0 boomerang=0 vim_escape=0 status_repeat=0
     friday_push=0 sudo_retry=0 python_swap=0 fetch_calls=0 cat_grep=0 grep_count=0 ls_hidden=0
+    typo_target='' typo_target_hits=0 python_swaps=0 pip_swaps=0
+    fastfetch_calls=0 neofetch_calls=0 microfetch_calls=0
     shell_pipes=0
     total=0 unique=0 singles=0 streak=0 streak_cmd='' dated=0 peak='' days=0
     pair_first='' pair_second='' pair_hits=0 switch_count=0 book_first='' book_last=''
@@ -120,6 +123,11 @@ analyze() {
                 if [[ $last_exe:$bare == sl:ls || $last_exe:$bare == dc:cd ]] ||
                     { [[ ${targets[$bare]+yes} ]] && _wrapped_one_edit "$last_exe" "$bare"; }; then
                     ((++fast_shooter))
+                    if [[ ! ${corrections[$bare]+seen} ]]; then
+                        correction_order+=("$bare")
+                        corrections[$bare]=0
+                    fi
+                    ((++corrections[$bare]))
                 fi
             fi
         fi
@@ -166,8 +174,8 @@ analyze() {
                 fi ;;
             pwd) ((++pwd_calls)) ;;
             clear) ((++clear_calls)) ;;
-            fastfetch|neofetch|microfetch) ((++fetch_calls)) ;;
-            python3|pip3) [[ $prior == "${cmd%3}" ]] && ((++python_swap)) ;;
+            python3) [[ $prior == python ]] && ((++python_swaps)) ;;
+            pip3) [[ $prior == pip ]] && ((++pip_swaps)) ;;
             cat) [[ $args =~ $cat_pipe ]] && ((++cat_grep)) ;;
             grep) [[ $args =~ $count_pipe ]] && ((++grep_count)) ;;
             ls)
@@ -218,7 +226,17 @@ analyze() {
     done
     # Clear captures without assigning BASH_REMATCH (readonly in older Bash).
     [[ '' =~ x ]] || :
+    python_swap=$((python_swaps + pip_swaps))
+    fastfetch_calls=${counts[fastfetch]:-0}
+    neofetch_calls=${counts[neofetch]:-0}
+    microfetch_calls=${counts[microfetch]:-0}
+    fetch_calls=$((fastfetch_calls + neofetch_calls + microfetch_calls))
     # Compare final counts in input order so the first seen wins ties.
+    for name in "${correction_order[@]}"; do
+        if ((corrections[$name] > typo_target_hits)); then
+            typo_target=$name typo_target_hits=${corrections[$name]}
+        fi
+    done
     for pair in "${pair_order[@]}"; do
         if ((pairs[$pair] > pair_hits)); then
             pair_hits=${pairs[$pair]} pair_first=${pair%:*} pair_second=${pair#*:}
@@ -494,6 +512,37 @@ ls -al
 INPUT
 equal "$fast_shooter $status_repeat $pwd_calls $clear_calls $boomerang $vim_escape" '3 2 1 1 1 4'
 equal "$sudo_retry $python_swap $fetch_calls $cat_grep $grep_count $ls_hidden" '1 2 3 1 1 3'
+equal "$typo_target $typo_target_hits" 'git 3'
+equal "$python_swaps $pip_swaps" '1 1'
+
+# Count corrections, not ordinary uses. ls reaches two before cd.
+analyze <<'INPUT'
+ls
+dc private
+cd private
+sl
+ls -l
+sl
+ls
+dc
+cd ..
+pyhton
+python
+python3
+python
+python3
+pip
+python3
+/usr/bin/fastfetch
+neofetch
+neofetch
+microfetch
+microfetch
+microfetch private
+INPUT
+equal "$fast_shooter $typo_target $typo_target_hits" '5 cd 2'
+equal "$python_swap $python_swaps $pip_swaps" '2 2 0'
+equal "$fetch_calls $fastfetch_calls $neofetch_calls $microfetch_calls" '6 1 2 3'
 
 analyze <<'INPUT'
 gti
@@ -526,6 +575,8 @@ ls -la folder
 INPUT
 equal "$fast_shooter $status_repeat $boomerang $sudo_retry $python_swap $ls_hidden" '0 0 0 0 0 0'
 equal "$cat_grep $grep_count $vim_escape $pwd_calls" '0 0 1 1'
+equal "$typo_target $typo_target_hits" ' 0'
+equal "$python_swaps $pip_swaps $fastfetch_calls $neofetch_calls $microfetch_calls" '0 0 0 0 0'
 
 analyze <<'INPUT'
 cd ./src/
@@ -758,40 +809,45 @@ case $favorite in
     *) if ((share>=50)); then persona='The Loyalist'; elif ((singles*2>unique)); then persona='The Collector'; else persona='The Mixer'; fi ;;
 esac
 # Share the observation copy between the story and plain text report.
-# Each group fits one screen even on a 40x20 terminal.
+# Each observation pairs a name with the measured behavior and a tip or joke.
 habits=() shortcuts=() git_notes=()
 note() {
     local -n group=$1
-    if (($2)); then group+=("$3  × $2" "$4"); fi
+    if (($2)); then group+=("$3" "$4" "$5"); fi
 }
-note habits "$pwd_calls" 'Where am I?' 'pwd: a little GPS for your shell.'
-note habits "$clear_calls" 'Clean freak' 'clear: fresh start. Try Ctrl+L too.'
-note habits "$fast_shooter" 'Fast Shooter' 'Your fingers got there first.'
-note habits "$vim_escape" 'Escape artist' 'Vim keys at a Bash prompt. You’re out!'
-note habits "$python_swap" 'Python roulette' 'Second guess: add a 3.'
-note habits "$fetch_calls" 'Distro exhibitionist' 'Another portrait of your system.'
-note shortcuts "$script_retry" 'Second take: ./ or .sh' 'Use ./ with the exact script name.'
-note git_notes "$status_repeat" 'Just checking' 'Back-to-back git status calls.'
-note git_notes "$friday_push" 'Friday encore' 'git push after 5 PM on Fridays.'
-note shortcuts "$cat_grep" 'One less pipe' 'cat FILE | grep PAT → grep PAT FILE'
-note shortcuts "$grep_count" 'Count matching lines' 'Try grep -c PAT FILE instead of wc -l.'
-note shortcuts "$ls_hidden" 'Hidden track' 'Try ls -a first to include dotfiles.'
-# Each entry has a title with a count, followed by its explanation.
+note habits "$pwd_calls" 'Where am I?' "pwd · $pwd_calls of $total commands" 'You checked your working directory.'
+note habits "$clear_calls" 'Clean freak' "clear · $clear_calls of $total commands" 'Ctrl+L clears the screen, too.'
+typo_label="$fast_shooter likely typos"
+((fast_shooter == 1)) && typo_label='1 likely typo'
+note habits "$fast_shooter" "Fast Shooter  ·  $typo_label" "Top correction: $typo_target × $typo_target_hits" 'Your fingers got there first.'
+note habits "$vim_escape" 'Escape artist' "Vim quit commands in Bash: $vim_escape" 'You were already out of Vim.'
+note habits "$python_swap" "Python roulette  × $python_swap" "python → python3: $python_swaps" "pip → pip3: $pip_swaps"
+fetch_tool=fastfetch fetch_max=$fastfetch_calls
+if ((neofetch_calls > fetch_max)); then fetch_tool=neofetch fetch_max=$neofetch_calls; fi
+if ((microfetch_calls > fetch_max)); then fetch_tool=microfetch fetch_max=$microfetch_calls; fi
+note habits "$fetch_calls" 'Distro exhibitionist' "System info requests: $fetch_calls" "Most used: $fetch_tool × $fetch_max"
+note shortcuts "$script_retry" "Second take  × $script_retry" 'Retried a name with ./ or .sh.' 'Use ./ with the exact script name.'
+note git_notes "$status_repeat" "Just checking  × $status_repeat" 'You ran git status twice in a row.' "Total git status calls: $git_status"
+note git_notes "$friday_push" "Friday encore  × $friday_push" 'git push on Fridays from 5 PM.' "Total git push calls: $git_push"
+note shortcuts "$cat_grep" "One less pipe  × $cat_grep" 'You used: cat FILE | grep PATTERN' 'Try: grep PATTERN FILE'
+note shortcuts "$grep_count" "Count matching lines  × $grep_count" 'You used: grep PATTERN FILE | wc -l' 'Try: grep -c PATTERN FILE'
+note shortcuts "$ls_hidden" "Hidden track  × $ls_hidden" 'You ran ls, then listed hidden files.' 'Start with ls -a to see both.'
 show_notes() {
     local -n entries=$1
-    local heading=$2 i
+    local heading=$2 i start=${3:-0} end=${4:-${#entries[@]}}
     ((${#entries[@]})) || return 0
-    if [[ ${3-} == plain ]]; then
+    if [[ $start == plain ]]; then
         printf '\n%s\n' "$heading"
-        for ((i=0;i<${#entries[@]};i+=2)); do
-            printf '  %s  ·  %s\n' "${entries[i]}" "${entries[i+1]}"
+        for ((i=0;i<end;i+=3)); do
+            printf '  %s\n    %s\n    %s\n' "${entries[i]}" "${entries[i+1]}" "${entries[i+2]}"
         done
     else
         center "$accent" "$heading"; blank
-        for ((i=0;i<${#entries[@]};i+=2)); do
-            if ((i && ${#entries[@]}<=8)); then blank; fi
+        for ((i=start;i<end;i+=3)); do
+            if ((i>start && (end-start<=9 || height>=23))); then blank; fi
             center "$pop" "${entries[i]}"
             center "$ink" "${entries[i+1]}"
+            center "$accent" "${entries[i+2]}"
         done
     fi
 }
@@ -809,7 +865,9 @@ cards=('' cover volume)
 ((dated > 1)) && cards+=(rhythm)
 ((days > 1)) && cards+=(calendar)
 ((unique > 1 && singles > 0)) && cards+=(singles)
+# Keep full explanations and breathing room even at the 40x20 minimum.
 ((${#habits[@]})) && cards+=(habits)
+((${#habits[@]}>9)) && cards+=(more_habits)
 ((${#shortcuts[@]})) && cards+=(shortcuts)
 ((total > 1)) && cards+=(bookends)
 cards+=(persona)
@@ -919,7 +977,12 @@ story() {
            center "$pop" "commands on $busiest_date"; blank
            center "$ink" "$days active days  ·  $dated dated plays"
            center "$ink" "$weekend_pct% fell on weekends" ;;
-        habits) show_notes habits 'TERMINAL HABITS' ;;
+        habits) if ((${#habits[@]}>9)); then
+               show_notes habits 'TERMINAL HABITS  ·  1/2' 0 9
+           else
+               show_notes habits 'TERMINAL HABITS'
+           fi ;;
+        more_habits) show_notes habits 'TERMINAL HABITS  ·  2/2' 9 ;;
         shortcuts) show_notes shortcuts 'SHELL SHORTCUTS' ;;
         git) if ((${#git_notes[@]})); then
                show_notes git_notes "YOUR GIT ROTATION  /  $git_total calls"
@@ -972,7 +1035,7 @@ render() {
     local card=${cards[page]} theme=$page
     case $card in
         cover|volume|favorite|chart) ;;
-        rhythm|duet|dirs|habits) theme=5 ;;
+        rhythm|duet|dirs|habits|more_habits) theme=5 ;;
         shortcuts) theme=4 ;;
         repeat|singles|sudo) theme=6 ;;
         calendar|switches) theme=2 ;;
