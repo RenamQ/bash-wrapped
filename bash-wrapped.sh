@@ -371,9 +371,9 @@ if analyze <<< 'foo'; then exit 1; else equal "$?" 2; fi
 printf 'PASS: %d checks plus unterminated-line test\n' "$checks"
 )
 
-fail() { printf 'bash-wrapped: %s\n' "$1" >&2; exit 1; }
+fail() { printf 'bash-wrapped.sh: %s\n' "$1" >&2; exit 1; }
 usage() {
-    printf '%s\n' 'Usage: bash-wrapped [--demo | --file PATH] [--year YYYY] [--plain]' \
+    printf '%s\n' 'Usage: bash-wrapped.sh [--demo | --file PATH] [--year YYYY] [--plain]' \
         '  --demo       Play a synthetic history instead of reading yours' \
         '  --file PATH  Read a saved history (default: $HISTFILE or ~/.bash_history)' \
         '  --year YYYY  Include only entries timestamped in this local year' \
